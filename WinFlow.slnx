@@ -1,0 +1,11 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/WinFlow/WinFlow.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/WinFlow.Tests/WinFlow.Tests.csproj" />
+  </Folder>
+  <Folder Name="/samples/">
+    <Project Path="samples/WinFlow.Demo/WinFlow.Demo.csproj" />
+  </Folder>
+</Solution>
