@@ -6,26 +6,30 @@
     project, and the sample/demo apps alike.
   -->
   <PropertyGroup>
-    <!-- Reproducible output regardless of build machine. -->
     <Deterministic>true</Deterministic>
-    <!-- Enable CI-deterministic paths only on build servers (set CI=true). -->
     <ContinuousIntegrationBuild Condition="'$(CI)' == 'true'">true</ContinuousIntegrationBuild>
-
-    <!-- Common analyzers and warnings. -->
     <AnalysisLevel>latest</AnalysisLevel>
     <EnableNETAnalyzers>true</EnableNETAnalyzers>
 
-    <!-- Shared package metadata (individual projects can override). -->
-    <Company>WinFlow</Company>
-    <Copyright>Copyright (c) 2026</Copyright>
-    <PackageProjectUrl>https://github.com/winflow/winflow</PackageProjectUrl>
+    <Authors>kzxl</Authors>
+    <Company>kzxl</Company>
+    <Copyright>Copyright (c) 2026 kzxl</Copyright>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageProjectUrl>https://github.com/kzxl/WinFlow</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/kzxl/WinFlow</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
   </PropertyGroup>
 
-  <!-- For packable projects, also produce a symbol package and embed untracked sources. -->
   <PropertyGroup Condition="'$(IsPackable)' != 'false'">
     <IncludeSymbols>true</IncludeSymbols>
     <SymbolPackageFormat>snupkg</SymbolPackageFormat>
     <EmbedUntrackedSources>true</EmbedUntrackedSources>
   </PropertyGroup>
+
+  <ItemGroup Condition="'$(IsPackable)' != 'false'">
+    <None Include="$(MSBuildThisFileDirectory)README.md" Pack="true" PackagePath="\" Visible="false" />
+  </ItemGroup>
 
 </Project>

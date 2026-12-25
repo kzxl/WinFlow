@@ -26,6 +26,8 @@ namespace WinFlow
         private bool _hasPending;
         private bool _scheduled;
         private long _lastDeliveredTicks;
+        private long _timerSeq;
+        private Timer? _trailingTimer;
         private bool _disposed;
 
         /// <summary>
@@ -53,6 +55,8 @@ namespace WinFlow
         /// <inheritdoc />
         public void Report(T value)
         {
+            bool postNow = false;
+
             lock (_gate)
             {
                 if (_disposed) return;
@@ -60,25 +64,29 @@ namespace WinFlow
                 _latest = value;
                 _hasPending = true;
 
-                if (_scheduled) return; // a delivery is already queued
+                if (_scheduled) return;
 
                 long now = Stopwatch.GetTimestamp();
                 long elapsed = now - _lastDeliveredTicks;
 
                 if (elapsed >= _minIntervalTicks)
                 {
-                    // Enough time has passed: deliver on the next UI turn.
                     _scheduled = true;
-                    _dispatcher.Post(Deliver);
+                    postNow = true;
                 }
                 else
                 {
-                    // Too soon: schedule a single trailing delivery.
                     _scheduled = true;
                     long remainingTicks = _minIntervalTicks - elapsed;
                     var delay = TimeSpan.FromSeconds((double)remainingTicks / Stopwatch.Frequency);
-                    ScheduleTrailing(delay);
+                    ScheduleTrailing_NoLock(delay);
                 }
+            }
+
+            // Never invoke _dispatcher.Post while holding _gate (prevents lock inversion when called inline on UI thread).
+            if (postNow)
+            {
+                _dispatcher.Post(Deliver);
             }
         }
 
@@ -88,25 +96,49 @@ namespace WinFlow
         /// </summary>
         public void Flush()
         {
+            lock (_gate)
+            {
+                if (_disposed) return;
+                CancelTrailingTimer_NoLock();
+            }
+
             _dispatcher.Send(Deliver);
         }
 
-        private void ScheduleTrailing(TimeSpan delay)
+        private void ScheduleTrailing_NoLock(TimeSpan delay)
         {
-            // Use a one-shot timer thread to respect the interval, then marshal to UI.
-            var timer = new Timer(static state => ((ThrottledProgress<T>)state!).OnTrailingElapsed(),
-                this, delay, Timeout.InfiniteTimeSpan);
-            // The timer keeps itself alive until the callback fires; disposed inside the callback.
+            CancelTrailingTimer_NoLock();
+            long seq = ++_timerSeq;
+            var timer = new Timer(OnTrailingElapsed, seq, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
             _trailingTimer = timer;
+            timer.Change(delay, Timeout.InfiniteTimeSpan);
         }
 
-        private Timer? _trailingTimer;
-
-        private void OnTrailingElapsed()
+        private void CancelTrailingTimer_NoLock()
         {
-            var t = Interlocked.Exchange(ref _trailingTimer, null);
-            t?.Dispose();
-            _dispatcher.Post(Deliver);
+            _timerSeq++;
+            var timer = _trailingTimer;
+            _trailingTimer = null;
+            timer?.Dispose();
+        }
+
+        private void OnTrailingElapsed(object? state)
+        {
+            long seq = state is long s ? s : -1;
+            bool shouldPost = false;
+
+            lock (_gate)
+            {
+                if (_disposed || seq != _timerSeq) return;
+                _trailingTimer?.Dispose();
+                _trailingTimer = null;
+                shouldPost = true;
+            }
+
+            if (shouldPost)
+            {
+                _dispatcher.Post(Deliver);
+            }
         }
 
         private void Deliver()
@@ -114,6 +146,7 @@ namespace WinFlow
             T value;
             lock (_gate)
             {
+                CancelTrailingTimer_NoLock();
                 _scheduled = false;
                 if (!_hasPending || _disposed) return;
                 value = _latest;
@@ -129,10 +162,12 @@ namespace WinFlow
         {
             lock (_gate)
             {
+                if (_disposed) return;
                 _disposed = true;
                 _hasPending = false;
+                _scheduled = false;
+                CancelTrailingTimer_NoLock();
             }
-            Interlocked.Exchange(ref _trailingTimer, null)?.Dispose();
         }
     }
 }

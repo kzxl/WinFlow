@@ -1,0 +1,4 @@
+{
+  "verifyCommand": "dotnet test WinFlow.slnx -c Release --nologo",
+  "gates": ["z-gate", "z-probe"]
+}
