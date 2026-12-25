@@ -29,7 +29,8 @@ namespace WinFlow
         private Timer? _timer;
         private TInput _pendingInput = default!;
         private bool _hasPending;
-        private long _generation;             // increments per accepted request
+        private long _debounceSequence;
+        private long _generation;             // increments per accepted request AND on Cancel()
         private CancellationTokenSource? _inFlightCts;
         private bool _disposed;
 
@@ -66,50 +67,66 @@ namespace WinFlow
                 if (_disposed) return;
                 _pendingInput = input;
                 _hasPending = true;
+                long seq = ++_debounceSequence;
 
-                if (_timer == null)
-                    _timer = new Timer(OnTimerElapsed, null, _delay, Timeout.InfiniteTimeSpan);
-                else
-                    _timer.Change(_delay, Timeout.InfiniteTimeSpan);
+                _timer?.Dispose();
+                var timer = new Timer(OnTimerElapsed, seq, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+                _timer = timer;
+                timer.Change(_delay, Timeout.InfiniteTimeSpan);
             }
         }
 
         /// <summary>Cancels any pending and in-flight request without delivering a result.</summary>
         public void Cancel()
         {
+            CancellationTokenSource? toCancel;
             lock (_gate)
             {
                 _hasPending = false;
-                _timer?.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
-                CancelInFlight_NoLock();
+                _debounceSequence++;
+                _generation++; // Invalidate any already-running operation even if it ignores cancellation.
+                _timer?.Dispose();
+                _timer = null;
+                toCancel = _inFlightCts;
+                _inFlightCts = null;
             }
+
+            CancelQuietly(toCancel);
         }
 
-        private void OnTimerElapsed(object? _)
+        private void OnTimerElapsed(object? state)
         {
+            long callbackSeq = state is long s ? s : -1;
             TInput input;
             long generation;
+            CancellationTokenSource nextCts;
+            CancellationTokenSource? previousCts;
             CancellationToken token;
 
             lock (_gate)
             {
-                if (_disposed || !_hasPending) return;
+                if (_disposed || !_hasPending || callbackSeq != _debounceSequence) return;
 
                 input = _pendingInput;
                 _hasPending = false;
+                _timer?.Dispose();
+                _timer = null;
 
-                // Cancel whatever was running and start a fresh generation.
-                CancelInFlight_NoLock();
-                _inFlightCts = new CancellationTokenSource();
-                token = _inFlightCts.Token;
+                previousCts = _inFlightCts;
+                nextCts = new CancellationTokenSource();
+                _inFlightCts = nextCts;
+                token = nextCts.Token;
                 generation = ++_generation;
             }
 
-            // Run outside the lock.
-            _ = RunAsync(input, generation, token);
+            // Cancel previous CTS without disposing it; its own RunAsync finally owns disposal
+            // so CancellationToken.Register never throws ObjectDisposedException on net462.
+            CancelQuietly(previousCts);
+
+            _ = RunAsync(input, generation, nextCts, token);
         }
 
-        private async Task RunAsync(TInput input, long generation, CancellationToken token)
+        private async Task RunAsync(TInput input, long generation, CancellationTokenSource ownCts, CancellationToken token)
         {
             try
             {
@@ -125,7 +142,7 @@ namespace WinFlow
 
                 _dispatcher.Post(() =>
                 {
-                    // Re-check on the UI thread in case a newer request started meanwhile.
+                    // Re-check on the UI thread in case a newer request or Cancel() occurred meanwhile.
                     lock (_gate)
                     {
                         if (_disposed || generation != _generation) return;
@@ -135,7 +152,7 @@ namespace WinFlow
             }
             catch (OperationCanceledException)
             {
-                // Superseded by a newer request; ignore.
+                // Superseded by a newer request or Cancel(); ignore.
             }
             catch (Exception ex)
             {
@@ -156,31 +173,48 @@ namespace WinFlow
                     });
                 }
             }
+            finally
+            {
+                lock (_gate)
+                {
+                    if (ReferenceEquals(_inFlightCts, ownCts))
+                        _inFlightCts = null;
+                }
+                ownCts.Dispose();
+            }
         }
 
-        private void CancelInFlight_NoLock()
+        private static void CancelQuietly(CancellationTokenSource? cts)
         {
-            var cts = _inFlightCts;
-            _inFlightCts = null;
-            if (cts != null)
+            if (cts == null) return;
+            try
             {
-                try { cts.Cancel(); } catch (ObjectDisposedException) { }
-                cts.Dispose();
+                cts.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+                // Already completed and disposed by its RunAsync finally block.
             }
         }
 
         /// <inheritdoc />
         public void Dispose()
         {
+            CancellationTokenSource? toCancel;
             lock (_gate)
             {
                 if (_disposed) return;
                 _disposed = true;
                 _hasPending = false;
+                _debounceSequence++;
+                _generation++;
                 _timer?.Dispose();
                 _timer = null;
-                CancelInFlight_NoLock();
+                toCancel = _inFlightCts;
+                _inFlightCts = null;
             }
+
+            CancelQuietly(toCancel);
         }
     }
 }

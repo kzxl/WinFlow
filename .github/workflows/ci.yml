@@ -13,7 +13,6 @@ env:
 
 jobs:
   build-test-pack:
-    # WinFlow targets net462 + WindowsForms, which require a Windows runner.
     runs-on: windows-latest
 
     steps:
@@ -32,7 +31,7 @@ jobs:
         run: dotnet build WinFlow.slnx -c Release --no-restore
 
       - name: Test
-        run: dotnet test tests/WinFlow.Tests/WinFlow.Tests.csproj -c Release --no-build --verbosity normal
+        run: dotnet test WinFlow.slnx -c Release --no-build --verbosity minimal
 
       - name: Pack
         run: dotnet pack src/WinFlow/WinFlow.csproj -c Release --no-build -o artifacts

@@ -8,7 +8,7 @@ namespace WinFlow
     /// <summary>
     /// Binds an <see cref="AsyncCommand"/> to a <see cref="Button"/> (or any
     /// <see cref="ButtonBase"/>), wiring click handling, auto-disable while running,
-    /// optional busy text, and an optional separate cancel button.
+    /// optional busy text, optional separate cancel button, and disposal safety.
     /// </summary>
     public sealed class ButtonBinder : IDisposable
     {
@@ -17,7 +17,7 @@ namespace WinFlow
         private readonly string? _originalText;
         private readonly string? _busyText;
         private readonly Button? _cancelButton;
-        private bool _disposed;
+        private int _disposed;
 
         private ButtonBinder(
             ButtonBase button,
@@ -29,15 +29,20 @@ namespace WinFlow
             _command = command;
             _busyText = busyText;
             _cancelButton = cancelButton;
-            _originalText = busyText != null ? button.Text : null;
+            _originalText = busyText != null && !ControlExtensions.IsControlUnavailable(button)
+                ? button.Text
+                : null;
 
             _button.Click += OnClick;
+            _button.Disposed += OnTriggerDisposed;
             _command.CanExecuteChanged += OnCanExecuteChanged;
 
             if (_cancelButton != null)
             {
                 _cancelButton.Click += OnCancelClick;
-                _cancelButton.Enabled = false;
+                _cancelButton.Disposed += OnCancelDisposed;
+                if (!ControlExtensions.IsControlUnavailable(_cancelButton))
+                    _cancelButton.Enabled = false;
             }
         }
 
@@ -64,23 +69,50 @@ namespace WinFlow
 
         private async void OnClick(object? sender, EventArgs e)
         {
+            if (Volatile.Read(ref _disposed) != 0 || ControlExtensions.IsControlUnavailable(_button))
+                return;
+
             // async void is appropriate here: this is a top-level UI event handler.
             await _command.ExecuteAsync().ConfigureAwait(true);
         }
 
-        private void OnCancelClick(object? sender, EventArgs e) => _command.Cancel();
+        private void OnCancelClick(object? sender, EventArgs e)
+        {
+            if (Volatile.Read(ref _disposed) != 0)
+                return;
+
+            _command.Cancel();
+        }
+
+        private void OnTriggerDisposed(object? sender, EventArgs e) => Dispose();
+
+        private void OnCancelDisposed(object? sender, EventArgs e)
+        {
+            if (_cancelButton != null)
+            {
+                _cancelButton.Click -= OnCancelClick;
+                _cancelButton.Disposed -= OnCancelDisposed;
+            }
+        }
 
         private void OnCanExecuteChanged(object? sender, EventArgs e)
         {
-            bool canExecute = _command.CanExecute;
-            _button.Enabled = canExecute;
+            if (Volatile.Read(ref _disposed) != 0)
+                return;
 
-            if (_busyText != null)
+            bool canExecute = _command.CanExecute;
+
+            if (!ControlExtensions.IsControlUnavailable(_button))
             {
-                _button.Text = canExecute ? (_originalText ?? _button.Text) : _busyText;
+                _button.Enabled = canExecute;
+
+                if (_busyText != null)
+                {
+                    _button.Text = canExecute ? (_originalText ?? _button.Text) : _busyText;
+                }
             }
 
-            if (_cancelButton != null)
+            if (_cancelButton != null && !ControlExtensions.IsControlUnavailable(_cancelButton))
             {
                 _cancelButton.Enabled = !canExecute && _command.SupportsCancellation;
             }
@@ -89,14 +121,17 @@ namespace WinFlow
         /// <inheritdoc />
         public void Dispose()
         {
-            if (_disposed) return;
-            _disposed = true;
+            if (Interlocked.Exchange(ref _disposed, 1) != 0)
+                return;
 
             _button.Click -= OnClick;
+            _button.Disposed -= OnTriggerDisposed;
             _command.CanExecuteChanged -= OnCanExecuteChanged;
+
             if (_cancelButton != null)
             {
                 _cancelButton.Click -= OnCancelClick;
+                _cancelButton.Disposed -= OnCancelDisposed;
             }
         }
     }
